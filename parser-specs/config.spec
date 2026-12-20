@@ -56,6 +56,7 @@ state INITIAL:
   'ipc_kill_timeout'                       -> IPC_KILL_TIMEOUT
   'restart_state'                          -> RESTART_STATE
   'popup_during_fullscreen'                -> POPUP_DURING_FULLSCREEN
+  'transient_workspace'                    -> TRANSIENT_WORKSPACE
   'tiling_drag'                            -> TILING_DRAG
   exectype = 'exec_always', 'exec'         -> EXEC
   colorclass = 'client.background'
@@ -368,6 +369,11 @@ state RESTART_STATE:
 state POPUP_DURING_FULLSCREEN:
   value = 'ignore', 'leave_fullscreen', 'smart'
       -> call cfg_popup_during_fullscreen($value)
+
+# transient_workspace parent|focused
+state TRANSIENT_WORKSPACE:
+  value = 'parent', 'focused'
+      -> call cfg_transient_workspace($value)
 
 state TILING_DRAG_MODE:
   value = 'modifier', 'titlebar'

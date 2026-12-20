@@ -214,6 +214,39 @@ is(parser_calls($config),
    $expected,
    'popup_during_fullscreen ok');
 
+################################################################################
+# transient_workspace
+################################################################################
+
+$config = <<'EOT';
+transient_workspace parent
+transient_workspace FOCUSED
+EOT
+
+$expected = <<'EOT';
+cfg_transient_workspace(parent)
+cfg_transient_workspace(focused)
+EOT
+
+is(parser_calls($config),
+   $expected,
+   'transient_workspace ok');
+
+$config = <<'EOT';
+transient_workspace nowhere
+EOT
+
+$expected = <<'EOT';
+ERROR: CONFIG: Expected one of these tokens: 'parent', 'focused'
+ERROR: CONFIG: (in file <stdin>)
+ERROR: CONFIG: Line   1: transient_workspace nowhere
+ERROR: CONFIG:                               ^^^^^^^
+EOT
+
+is(parser_calls($config),
+   $expected,
+   'transient_workspace with an invalid value is rejected');
+
 
 ################################################################################
 # floating_modifier
@@ -552,6 +585,7 @@ my $expected_all_tokens = "ERROR: CONFIG: Expected one of these tokens: <end>, '
         ipc_kill_timeout
         restart_state
         popup_during_fullscreen
+        transient_workspace
 	tiling_drag
         exec_always
         exec

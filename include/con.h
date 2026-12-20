@@ -217,6 +217,20 @@ Con *con_by_mark(const char *mark);
 bool con_find_transient_for_window(Con *start, xcb_window_t target);
 
 /**
+ * Returns the container of the window which owns the given window (for
+ * example the main window of a dialog), or NULL if there is none.
+ *
+ * The WM_TRANSIENT_FOR chain is followed until it reaches a managed window.
+ * Windows which are not managed are skipped by reading their WM_TRANSIENT_FOR
+ * from the X server. The chain ends without an owner when it reaches the root
+ * window, a window without the hint, the window itself or a window which was
+ * already visited. If no owner was found this way, a managed WM_CLIENT_LEADER
+ * other than the window itself is used (without following its chain).
+ *
+ */
+Con *con_find_window_owner(const i3Window *window);
+
+/**
  * Returns true if and only if the given containers holds the mark.
  *
  */

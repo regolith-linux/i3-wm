@@ -560,6 +560,14 @@ CFGFUN(popup_during_fullscreen, const char *value) {
     }
 }
 
+CFGFUN(transient_workspace, const char *value) {
+    if (strcmp(value, "focused") == 0) {
+        config.transient_workspace = TW_FOCUSED;
+    } else {
+        config.transient_workspace = TW_PARENT;
+    }
+}
+
 CFGFUN(color_single, const char *colorclass, const char *color) {
     /* used for client.background only currently */
     config.client.background = draw_util_hex_to_color(color);

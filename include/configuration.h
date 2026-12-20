@@ -264,6 +264,16 @@ struct Config {
         PDF_IGNORE = 2,
     } popup_during_fullscreen;
 
+    /** On which workspace a new window opens when it belongs to another
+     * window (see WM_TRANSIENT_FOR and WM_CLIENT_LEADER) */
+    enum {
+        /* open the window on the workspace of the window it belongs to */
+        TW_PARENT = 0,
+
+        /* open the window on the focused workspace */
+        TW_FOCUSED = 1,
+    } transient_workspace;
+
     /* The number of currently parsed barconfigs */
     int number_barconfigs;
 

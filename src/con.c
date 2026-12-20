@@ -769,6 +769,74 @@ bool con_find_transient_for_window(Con *start, xcb_window_t target) {
 }
 
 /*
+ * Reads WM_TRANSIENT_FOR of a window which is not managed by us.
+ *
+ */
+static xcb_window_t get_unmanaged_transient_for(xcb_window_t window) {
+    xcb_get_property_cookie_t cookie = xcb_get_property(conn, false, window,
+                                                        XCB_ATOM_WM_TRANSIENT_FOR, XCB_ATOM_WINDOW, 0, 1);
+    xcb_generic_error_t *error = NULL;
+    xcb_get_property_reply_t *reply = xcb_get_property_reply(conn, cookie, &error);
+    free(error);
+
+    xcb_window_t transient_for;
+    if (reply == NULL || !xcb_icccm_get_wm_transient_for_from_reply(&transient_for, reply)) {
+        transient_for = XCB_NONE;
+    }
+    free(reply);
+    return transient_for;
+}
+
+/*
+ * Returns the container of the window which owns the given window (for
+ * example the main window of a dialog), or NULL if there is none.
+ *
+ * The WM_TRANSIENT_FOR chain is followed until it reaches a managed window.
+ * Windows which are not managed are skipped by reading their WM_TRANSIENT_FOR
+ * from the X server. The chain ends without an owner when it reaches the root
+ * window, a window without the hint, the window itself or a window which was
+ * already visited. If no owner was found this way, a managed WM_CLIENT_LEADER
+ * other than the window itself is used (without following its chain).
+ *
+ */
+Con *con_find_window_owner(const i3Window *window) {
+    Con *owner = NULL;
+    xcb_window_t *visited = NULL;
+    size_t num_visited = 0;
+    xcb_window_t current = window->transient_for;
+
+    while (current != XCB_NONE && current != root && current != window->id) {
+        bool seen = false;
+        for (size_t i = 0; i < num_visited; i++) {
+            if (visited[i] == current) {
+                seen = true;
+                break;
+            }
+        }
+        if (seen) {
+            DLOG("WM_TRANSIENT_FOR of 0x%08x loops at 0x%08x\n", window->id, current);
+            break;
+        }
+
+        owner = con_by_window_id(current);
+        if (owner != NULL) {
+            break;
+        }
+
+        visited = srealloc(visited, (num_visited + 1) * sizeof(xcb_window_t));
+        visited[num_visited++] = current;
+        current = get_unmanaged_transient_for(current);
+    }
+    free(visited);
+
+    if (owner == NULL && window->leader != XCB_NONE && window->leader != window->id) {
+        owner = con_by_window_id(window->leader);
+    }
+
+    return owner;
+}
+
+/*
  * Returns true if and only if the given containers holds the mark.
  *
  */

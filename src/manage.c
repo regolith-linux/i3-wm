@@ -38,6 +38,67 @@ static void _remove_matches(Con *con) {
 }
 
 /*
+ * Returns the workspace of the window which the given window belongs to (see
+ * con_find_window_owner()), or NULL if there is no such window or its
+ * workspace cannot be used: the window is hidden in the scratchpad, sticky or
+ * not on a workspace at all (like dock clients).
+ *
+ */
+static Con *_parent_workspace(const i3Window *window) {
+    Con *parent = con_find_window_owner(window);
+    if (parent == NULL) {
+        return NULL;
+    }
+
+    Con *ws = con_get_workspace(parent);
+    if (ws == NULL || con_is_internal(ws) || con_is_sticky(parent)) {
+        DLOG("Not using the workspace of parent %p\n", parent);
+        return NULL;
+    }
+    return ws;
+}
+
+/*
+ * Opens a container for the window at the focused position of the given
+ * workspace.
+ *
+ */
+static Con *_open_on_workspace(Con *ws, i3Window *window) {
+    Con *nc = con_descend_tiling_focused(ws);
+    DLOG("focused on ws %s: %p / %s\n", ws->name, nc, nc->name);
+    if (nc->type == CT_WORKSPACE) {
+        return tree_open_con(nc, window);
+    }
+    return tree_open_con(nc->parent, window);
+}
+
+/*
+ * Returns a container for the window at the currently focused position.
+ *
+ */
+static Con *_open_at_focused_position(i3Window *window) {
+    if (focused->type == CT_CON && con_accepts_window(focused)) {
+        LOG("using current container, focused = %p, focused->name = %s\n",
+            focused, focused->name);
+        return focused;
+    }
+    return tree_open_con(NULL, window);
+}
+
+/*
+ * Moves the container to the front of the focus order of its workspace
+ * without focusing it, so that it is focused once its workspace is.
+ *
+ */
+static void _focus_first_on_workspace(Con *con) {
+    while (con->type != CT_WORKSPACE) {
+        TAILQ_REMOVE(&(con->parent->focus_head), con, focused);
+        TAILQ_INSERT_HEAD(&(con->parent->focus_head), con, focused);
+        con = con->parent;
+    }
+}
+
+/*
  * Go through all existing windows (if the window manager is restarted) and manage them
  *
  */
@@ -281,6 +342,8 @@ void manage_window(xcb_window_t window, xcb_get_window_attributes_cookie_t cooki
     Match *match = NULL;
     Con *nc = con_for_window(search_at, cwindow, &match);
     const bool match_from_restart_mode = (match && match->restart_mode);
+    /* Set when the window is opened on the workspace of its parent window. */
+    Con *parent_ws = NULL;
     if (nc == NULL) {
         Con *wm_desktop_ws = NULL;
         Assignment *assignment;
@@ -302,12 +365,7 @@ void manage_window(xcb_window_t window, xcb_get_window_attributes_cookie_t cooki
                 assigned_ws = workspace_get(assignment->dest.workspace);
             }
 
-            nc = con_descend_tiling_focused(assigned_ws);
-            DLOG("focused on ws %s: %p / %s\n", assigned_ws->name, nc, nc->name);
-            if (nc->type == CT_WORKSPACE)
-                nc = tree_open_con(nc, cwindow);
-            else
-                nc = tree_open_con(nc->parent, cwindow);
+            nc = _open_on_workspace(assigned_ws, cwindow);
 
             /* set the urgency hint on the window if the workspace is not visible */
             if (!workspace_is_visible(assigned_ws))
@@ -322,28 +380,25 @@ void manage_window(xcb_window_t window, xcb_get_window_attributes_cookie_t cooki
             DLOG("Using workspace %p / %s because _NET_WM_DESKTOP = %d.\n",
                  wm_desktop_ws, wm_desktop_ws->name, cwindow->wm_desktop);
 
-            nc = con_descend_tiling_focused(wm_desktop_ws);
-            if (nc->type == CT_WORKSPACE)
-                nc = tree_open_con(nc, cwindow);
-            else
-                nc = tree_open_con(nc->parent, cwindow);
+            nc = _open_on_workspace(wm_desktop_ws, cwindow);
+        } else if (config.transient_workspace == TW_PARENT &&
+                   (parent_ws = _parent_workspace(cwindow)) != NULL) {
+            /* Dialogs and other windows which belong to another window are
+             * opened on the workspace of that window. */
+            DLOG("Using workspace %p / %s of the parent window\n", parent_ws, parent_ws->name);
+
+            if (parent_ws == con_get_workspace(focused)) {
+                nc = _open_at_focused_position(cwindow);
+            } else {
+                nc = _open_on_workspace(parent_ws, cwindow);
+            }
         } else if (startup_ws) {
             /* If it was started on a specific workspace, we want to open it there. */
             DLOG("Using workspace on which this application was started (%s)\n", startup_ws);
-            nc = con_descend_tiling_focused(workspace_get(startup_ws));
-            DLOG("focused on ws %s: %p / %s\n", startup_ws, nc, nc->name);
-            if (nc->type == CT_WORKSPACE)
-                nc = tree_open_con(nc, cwindow);
-            else
-                nc = tree_open_con(nc->parent, cwindow);
+            nc = _open_on_workspace(workspace_get(startup_ws), cwindow);
         } else {
             /* If not, insert it at the currently focused position */
-            if (focused->type == CT_CON && con_accepts_window(focused)) {
-                LOG("using current container, focused = %p, focused->name = %s\n",
-                    focused, focused->name);
-                nc = focused;
-            } else
-                nc = tree_open_con(NULL, cwindow);
+            nc = _open_at_focused_position(cwindow);
         }
 
         if ((assignment = assignment_for(cwindow, A_TO_OUTPUT))) {
@@ -576,6 +631,24 @@ void manage_window(xcb_window_t window, xcb_get_window_attributes_cookie_t cooki
     /* 'ws' may be invalid because of the assignments, e.g. when the user uses
      * "move window to workspace 1", but had it assigned to workspace 2. */
     ws = con_get_workspace(nc);
+
+    /* A window which belongs to another window follows the focus and urgency
+     * rules of the workspace where it finally lands: for_window may have
+     * moved it after it was opened. Outside the focused workspace it never
+     * takes keyboard focus; instead it goes first in that workspace's focus
+     * order, so it is focused once the user switches there. */
+    if (parent_ws != NULL && ws != NULL && !con_is_internal(ws)) {
+        if (ws != con_get_workspace(focused)) {
+            set_focus = false;
+            if (con_get_fullscreen_covering_ws(ws) == NULL) {
+                _focus_first_on_workspace(nc);
+            }
+        }
+        /* set the urgency hint on the window if the workspace is not visible */
+        if (!workspace_is_visible(ws)) {
+            urgency_hint = true;
+        }
+    }
 
     /* If this window was put onto an invisible workspace (via assignments), we
      * render this workspace. It wouldn’t be rendered in our normal code path

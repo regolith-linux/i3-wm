@@ -368,14 +368,12 @@ bool floating_enable(Con *con, bool automatic) {
 
     /* Some clients (like GIMP’s color picker window) get mapped
      * to (0, 0), so we push them to a reasonable position
-     * (centered over their leader) */
+     * (centered over the window they belong to) */
     if (nc->rect.x == 0 && nc->rect.y == 0) {
-        Con *leader;
-        if (con->window && con->window->leader != XCB_NONE &&
-            con->window->id != con->window->leader &&
-            (leader = con_by_window_id(con->window->leader)) != NULL) {
-            DLOG("Centering above leader\n");
-            floating_center(nc, leader->rect);
+        Con *owner;
+        if (con->window && (owner = con_find_window_owner(con->window)) != NULL) {
+            DLOG("Centering above owner\n");
+            floating_center(nc, owner->rect);
         } else {
             /* center the window on workspace as fallback */
             floating_center(nc, ws->rect);

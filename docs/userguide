@@ -1261,6 +1261,36 @@ popup_during_fullscreen smart|ignore|leave_fullscreen
 popup_during_fullscreen smart
 ------------------------------
 
+=== Workspace of dialogs
+
+A window which belongs to another window, like a dialog or a password prompt,
+is opened on the workspace of that window (its parent) instead of the focused
+workspace. i3 finds the parent by following the +WM_TRANSIENT_FOR+ hint of the
+new window. Without such a parent, a managed +WM_CLIENT_LEADER+ is used.
+
+When the workspace of the parent is not focused, the new window does not take
+the focus, but it is focused once you switch to that workspace. If the
+workspace is not visible at all, the new window and its workspace are marked
+urgent.
+
+Layout placeholders, +assign+ rules and the +_NET_WM_DESKTOP+ hint of the new
+window take precedence over the parent. A parent which is hidden in the
+scratchpad, sticky or a dock client is ignored; the window then opens on the
+workspace it was started on, or on the focused workspace.
+
+With +transient_workspace focused+, such windows open on the focused workspace
+like any other window.
+
+*Syntax*:
+----------------------------------
+transient_workspace parent|focused
+----------------------------------
+
+*Example*:
+---------------------------
+transient_workspace focused
+---------------------------
+
 === Focus wrapping
 
 By default, when in a container with several windows or child containers, the

@@ -66,44 +66,41 @@ ok(wait_for_map($fwindow), 'transient window mapped');
 my ($absolute, $top) = $fwindow->rect;
 ok($absolute->{x} != 0 && $absolute->{y} != 0, 'i3 did not map it to (0x0)');
 
-SKIP: {
-    skip "(workspace placement by client_leader not yet implemented)", 3;
-
 #####################################################################
 # Create a parent window
 #####################################################################
 
-my $window = open_window({ dont_map => 1, name => 'Parent window' });
-$window->map;
-
-ok(wait_for_map($window), 'parent window mapped');
+my $window = open_window({ name => 'Parent window' });
 
 #########################################################################
 # Switch to a different workspace and open a child window. It should be opened
-# on the old workspace.
+# on the old workspace, without taking the focus.
 #########################################################################
 fresh_workspace;
+my $anchor = open_window;
 
-my $child = open_window({ dont_map => 1, name => 'Child window' });
-$child->client_leader($window);
-$child->map;
+my $hidden_child = open_window({ dont_map => 1, name => 'Child window' });
+$hidden_child->client_leader($window);
+$hidden_child->map;
 
-ok(wait_for_map($child), 'child window mapped');
+# The child opens on a workspace which is not visible, so it is not mapped.
+sync_with_i3;
 
-isnt($x->input_focus, $child->id, "Child window focused");
+ok((grep { $_->{nodes}[0]{window} == $hidden_child->id } @{get_ws($tmp)->{floating_nodes}}),
+   'child window opened on the workspace of its leader');
+is($x->input_focus, $anchor->id, 'child window not focused');
 
 # Switch back
 cmd "workspace $tmp";
 
-is($x->input_focus, $child->id, "Child window focused");
-
-}
+is($x->input_focus, $hidden_child->id, "Child window focused");
 
 ################################################################################
 # Verify that transient_for can be set and unset.
 ################################################################################
 
 $tmp = fresh_workspace;
+$right = open_window({ name => 'Property test parent' });
 
 $fwindow = open_window({ dont_map => 1 });
 $fwindow->transient_for($right);
