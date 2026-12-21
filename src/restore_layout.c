@@ -182,19 +182,62 @@ static void update_placeholder_contents(placeholder_state *state) {
     xcb_aux_sync(restore_conn);
 }
 
+/*
+ * Returns the state of the placeholder window with the given ID, or NULL if
+ * the window is not one of our placeholders.
+ *
+ */
+static placeholder_state *placeholder_by_window(xcb_window_t window) {
+    placeholder_state *state;
+    TAILQ_FOREACH (state, &state_head, state) {
+        if (state->window == window) {
+            return state;
+        }
+    }
+    return NULL;
+}
+
+/*
+ * Returns the state of the placeholder window opened for the given container,
+ * or NULL if there is none.
+ *
+ */
+static placeholder_state *placeholder_by_con(Con *con) {
+    placeholder_state *state;
+    TAILQ_FOREACH (state, &state_head, state) {
+        if (state->con == con) {
+            return state;
+        }
+    }
+    return NULL;
+}
+
 static void open_placeholder_window(Con *con) {
     if (con_is_leaf(con) &&
         (con->window == NULL || con->window->id == XCB_NONE) &&
         !TAILQ_EMPTY(&(con->swallow_head)) &&
-        con->type == CT_CON) {
+        con->type == CT_CON &&
+        placeholder_by_con(con) == NULL) {
+        /* Containers on a workspace which is not visible have not been
+         * rendered yet, but X11 does not allow windows without a width or
+         * height. The placeholder gets its real size when i3 renders it like
+         * any other window. */
+        Rect rect = con->rect;
+        if (rect.width == 0) {
+            rect.width = 1;
+        }
+        if (rect.height == 0) {
+            rect.height = 1;
+        }
+
         xcb_window_t placeholder = create_window(
             restore_conn,
-            con->rect,
+            rect,
             XCB_COPY_FROM_PARENT,
             XCB_COPY_FROM_PARENT,
             XCB_WINDOW_CLASS_INPUT_OUTPUT,
             XCURSOR_CURSOR_POINTER,
-            true,
+            false,
             XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK,
             (uint32_t[]){
                 config.client.placeholder.background.colorpixel,
@@ -211,24 +254,23 @@ static void open_placeholder_window(Con *con) {
         if (con->name != NULL)
             xcb_change_property(restore_conn, XCB_PROP_MODE_REPLACE, placeholder,
                                 A__NET_WM_NAME, A_UTF8_STRING, 8, strlen(con->name), con->name);
+        /* Map the window only once its properties are set, so that i3 never
+         * sees it without them. */
+        xcb_map_window(restore_conn, placeholder);
         DLOG("Created placeholder window 0x%08x for leaf container %p / %s\n",
              placeholder, con, con->name);
 
+        /* The placeholder belongs to this container only. It is recognized by
+         * its window ID (see restore_placeholder_container()), not by swallow
+         * criteria, so that the criteria of other containers never match it. */
         placeholder_state *state = scalloc(1, sizeof(placeholder_state));
         state->window = placeholder;
         state->con = con;
-        state->rect = con->rect;
+        state->rect = rect;
 
         draw_util_surface_init(restore_conn, &(state->surface), placeholder, get_visualtype(root_screen), state->rect.width, state->rect.height);
         update_placeholder_contents(state);
         TAILQ_INSERT_TAIL(&state_head, state, state);
-
-        /* create temporary id swallow to match the placeholder */
-        Match *temp_id = smalloc(sizeof(Match));
-        match_init(temp_id);
-        temp_id->dock = M_DONTCHECK;
-        temp_id->id = placeholder;
-        TAILQ_INSERT_HEAD(&(con->swallow_head), temp_id, matches);
     }
 
     Con *child;
@@ -257,6 +299,63 @@ void restore_open_placeholder_windows(Con *parent) {
     }
 
     xcb_flush(restore_conn);
+}
+
+/*
+ * Manages all placeholder windows which i3 does not manage yet, instead of
+ * waiting for their MapRequest events. This way, the placeholders of an
+ * appended layout are part of the tree as soon as append_layout returns.
+ *
+ */
+void restore_manage_placeholder_windows(void) {
+    /* Make sure the X server has processed the MapWindow requests before we
+     * look at the windows from our main connection. */
+    xcb_aux_sync(restore_conn);
+
+    int count = 0;
+    placeholder_state *state;
+    TAILQ_FOREACH (state, &state_head, state) {
+        count++;
+    }
+    if (count == 0) {
+        return;
+    }
+
+    /* Copy the IDs first: managing a placeholder can destroy it. */
+    xcb_window_t *windows = smalloc(count * sizeof(xcb_window_t));
+    int i = 0;
+    TAILQ_FOREACH (state, &state_head, state) {
+        windows[i++] = state->window;
+    }
+
+    for (i = 0; i < count; i++) {
+        if (con_by_window_id(windows[i]) == NULL) {
+            manage_window(windows[i], xcb_get_window_attributes(conn, windows[i]), false);
+        }
+    }
+    free(windows);
+}
+
+/*
+ * Returns true if the given window is a placeholder window which i3 opened
+ * for a container of a restored layout.
+ *
+ */
+bool restore_is_placeholder(xcb_window_t window) {
+    return placeholder_by_window(window) != NULL;
+}
+
+/*
+ * Returns the container for which the given placeholder window was opened, or
+ * NULL if the window is not a placeholder or if its container is gone.
+ *
+ */
+Con *restore_placeholder_container(xcb_window_t window) {
+    placeholder_state *state = placeholder_by_window(window);
+    if (state == NULL || !con_exists(state->con)) {
+        return NULL;
+    }
+    return state->con;
 }
 
 /*
@@ -328,6 +427,24 @@ static void configure_notify(xcb_configure_notify_event_t *event) {
     ELOG("Received ConfigureNotify for unknown window 0x%08x\n", event->window);
 }
 
+/*
+ * A placeholder window was destroyed without being swallowed, e.g. because its
+ * container was closed. Forget about it, so that its container (or a new one)
+ * can get a new placeholder.
+ *
+ */
+static void destroy_notify(xcb_destroy_notify_event_t *event) {
+    placeholder_state *state = placeholder_by_window(event->window);
+    if (state == NULL) {
+        return;
+    }
+
+    DLOG("placeholder window 0x%08x was destroyed (con %p)\n", state->window, state->con);
+    draw_util_surface_free(restore_conn, &(state->surface));
+    TAILQ_REMOVE(&state_head, state, state);
+    free(state);
+}
+
 static void restore_handle_event(int type, xcb_generic_event_t *event) {
     switch (type) {
         case XCB_EXPOSE:
@@ -338,6 +455,9 @@ static void restore_handle_event(int type, xcb_generic_event_t *event) {
             break;
         case XCB_CONFIGURE_NOTIFY:
             configure_notify((xcb_configure_notify_event_t *)event);
+            break;
+        case XCB_DESTROY_NOTIFY:
+            destroy_notify((xcb_destroy_notify_event_t *)event);
             break;
         default:
             DLOG("Received unhandled X11 event of type %d\n", type);

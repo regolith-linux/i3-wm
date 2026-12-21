@@ -689,7 +689,9 @@ void dump_node(yajl_gen gen, struct Con *con, bool inplace_restart) {
     }
 
     if (inplace_restart) {
-        if (con->window != NULL) {
+        /* Placeholder windows do not survive the restart: their X11
+         * connection is closed and the new i3 process opens new ones. */
+        if (con->window != NULL && !restore_is_placeholder(con->window->id)) {
             y(map_open);
             ystr("id");
             y(integer, con->window->id);

@@ -35,6 +35,12 @@ that you can easily solve layout restoring problems.
 
 How to modify the file manually is described in <<EditingLayoutFiles>>.
 
+With +--output+, each workspace is saved with its name and its gaps. The
++gaps+ object always holds the keys +inner+, +top+, +right+, +bottom+ and
++left+, with the same values as in the IPC +get_tree+ reply: offsets from the
+global +gaps+ settings. +--workspace+ dumps only contain the workspace’s
+children, so they carry neither the workspace name nor its gaps.
+
 == Restoring the layout
 
 After restoring the example layout from <<EditingLayoutFiles>>, i3 will open
@@ -59,7 +65,12 @@ matches Emacs as well, your newly started Emacs window will end up in the
 placeholder window on workspace 2.
 
 The placeholder windows are just regular windows, so feel free to move them
-around or close them, for example.
+around or close them, for example. A placeholder window is only ever taken by
+the container it was opened for: the swallow criteria of other containers never
+match it, even if they match its title.
+
+Restored layouts survive an in-place restart of i3: containers that are still
+waiting keep their names and swallow criteria, and get new placeholder windows.
 
 === append_layout command
 
@@ -81,6 +92,28 @@ i3-msg "workspace 1; append_layout /home/michael/.i3/workspace-1.json"
 #  them in a script with proper indentation.)
 exec --no-startup-id "i3-msg 'workspace 1; append_layout /home/michael/.i3/workspace-1.json'"
 --------------------------------------------------------------------------------
+
++append_layout+ checks the whole file before it changes anything. A file is
+refused, with an error in the command reply, when
+* a node has a +type+ other than +con+, +floating_con+ or +workspace+,
+* a +workspace+ node is not at the top level of the file,
+* the top level mixes +workspace+ nodes with other nodes,
+* a node other than a +workspace+ has +floating_nodes+,
+* a +floating_con+ node is neither at the top level nor in the
+  +floating_nodes+ of a workspace,
+* +nodes+, +floating_nodes+ or +swallows+ is something other than a list (an
+  object, a string, a number, +true+, +false+ or +null+),
+* a +swallows+ entry has no criterion i3 understands, or one of its regular
+  expressions is invalid.
+
+A refused file leaves nothing behind: no containers, workspaces, marks or
+placeholder windows are created, and focus stays where it was.
+
+When a +workspace+ node is restored, it starts with the gaps configured for its
+name (after a suffix like +_1+ was added to avoid a name clash), just like a
+workspace that is opened with the +workspace+ command. The +inner+, +top+,
++right+, +bottom+ and +left+ values of the node’s +gaps+ replace those, and
++outer+ sets each of the four sides which the file does not give.
 
 == Editing layout files
 

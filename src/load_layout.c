@@ -52,6 +52,77 @@ struct focus_mapping {
 static TAILQ_HEAD(focus_mappings_head, focus_mapping) focus_mappings =
     TAILQ_HEAD_INITIALIZER(focus_mappings);
 
+/* The gaps which the layout file gives for a container. Only workspaces use
+ * them, see apply_file_gaps(). */
+static struct {
+    Con *con;
+    gaps_t gaps;
+    gaps_mask_t mask;
+    bool has_outer;
+    int outer;
+} file_gaps;
+
+static void file_gaps_set(const char *key, const int value) {
+    if (file_gaps.con != json_node) {
+        memset(&file_gaps, 0, sizeof(file_gaps));
+        file_gaps.con = json_node;
+    }
+
+    if (strcasecmp(key, "inner") == 0) {
+        file_gaps.gaps.inner = value;
+        file_gaps.mask |= GAPS_INNER;
+    } else if (strcasecmp(key, "top") == 0) {
+        file_gaps.gaps.top = value;
+        file_gaps.mask |= GAPS_TOP;
+    } else if (strcasecmp(key, "right") == 0) {
+        file_gaps.gaps.right = value;
+        file_gaps.mask |= GAPS_RIGHT;
+    } else if (strcasecmp(key, "bottom") == 0) {
+        file_gaps.gaps.bottom = value;
+        file_gaps.mask |= GAPS_BOTTOM;
+    } else if (strcasecmp(key, "left") == 0) {
+        file_gaps.gaps.left = value;
+        file_gaps.mask |= GAPS_LEFT;
+    } else if (strcasecmp(key, "outer") == 0) {
+        file_gaps.outer = value;
+        file_gaps.has_outer = true;
+    }
+}
+
+/*
+ * Returns the value of one side from the layout file: the side itself, else
+ * “outer”, else the given default.
+ *
+ */
+static int file_gaps_side(const gaps_mask_t side, const int file_value, const int default_value) {
+    if (file_gaps.mask & side) {
+        return file_value;
+    }
+    return (file_gaps.has_outer ? file_gaps.outer : default_value);
+}
+
+/*
+ * Sets the gaps of a workspace from the layout file. Like a workspace which is
+ * created by name, it starts from the gaps configured for its (final) name.
+ * The values in the layout file replace those, with the same meaning as in
+ * get_tree replies: offsets from the global gaps.
+ *
+ */
+static void apply_file_gaps(Con *workspace) {
+    gaps_t gaps = gaps_for_workspace(workspace);
+    if (file_gaps.con == workspace) {
+        if (file_gaps.mask & GAPS_INNER) {
+            gaps.inner = file_gaps.gaps.inner;
+        }
+        gaps.top = file_gaps_side(GAPS_TOP, file_gaps.gaps.top, gaps.top);
+        gaps.right = file_gaps_side(GAPS_RIGHT, file_gaps.gaps.right, gaps.right);
+        gaps.bottom = file_gaps_side(GAPS_BOTTOM, file_gaps.gaps.bottom, gaps.bottom);
+        gaps.left = file_gaps_side(GAPS_LEFT, file_gaps.gaps.left, gaps.left);
+    }
+    workspace->gaps = gaps;
+    file_gaps.con = NULL;
+}
+
 static int json_start_map(void *ctx) {
     LOG("start of map, last_key = %s\n", last_key);
     if (parsing_swallows) {
@@ -136,6 +207,8 @@ static int json_end_map(void *ctx) {
 
             /* Set num accordingly so that i3bar will properly sort it. */
             json_node->num = ws_name_to_number(json_node->name);
+
+            apply_file_gaps(json_node);
         }
 
         // When appending JSON layout files that only contain the workspace
@@ -528,16 +601,7 @@ static int json_int(void *ctx, long long val) {
         }
     }
     if (parsing_gaps) {
-        if (strcasecmp(last_key, "inner") == 0)
-            json_node->gaps.inner = val;
-        else if (strcasecmp(last_key, "top") == 0)
-            json_node->gaps.top = val;
-        else if (strcasecmp(last_key, "right") == 0)
-            json_node->gaps.right = val;
-        else if (strcasecmp(last_key, "bottom") == 0)
-            json_node->gaps.bottom = val;
-        else if (strcasecmp(last_key, "left") == 0)
-            json_node->gaps.left = val;
+        file_gaps_set(last_key, val);
     }
 
     return 1;
@@ -570,29 +634,6 @@ static int json_double(void *ctx, double val) {
     return 1;
 }
 
-static json_content_t content_result;
-static int content_level;
-
-static int json_determine_content_deeper(void *ctx) {
-    content_level++;
-    return 1;
-}
-
-static int json_determine_content_shallower(void *ctx) {
-    content_level--;
-    return 1;
-}
-
-static int json_determine_content_string(void *ctx, const unsigned char *val, size_t len) {
-    if (strcasecmp(last_key, "type") != 0 || content_level > 1)
-        return 1;
-
-    DLOG("string = %.*s, last_key = %s\n", (int)len, val, last_key);
-    if (strncasecmp((const char *)val, "workspace", len) == 0)
-        content_result = JSON_CONTENT_WORKSPACE;
-    return 0;
-}
-
 /*
  * Returns true if the provided JSON could be parsed by yajl.
  *
@@ -620,41 +661,412 @@ bool json_validate(const char *buf, const size_t len) {
     return valid;
 }
 
-/* Parses the given JSON file until it encounters the first “type” property to
- * determine whether the file contains workspaces or regular containers, which
- * is important to know when deciding where (and how) to append the contents.
- * */
-json_content_t json_determine_content(const char *buf, const size_t len) {
-    // We default to JSON_CONTENT_CON because it is legal to not include
-    // “"type": "con"” in the JSON files for better readability.
-    content_result = JSON_CONTENT_CON;
-    content_level = 0;
-    static yajl_callbacks callbacks = {
-        .yajl_string = json_determine_content_string,
-        .yajl_map_key = json_key,
-        .yajl_start_array = json_determine_content_deeper,
-        .yajl_start_map = json_determine_content_deeper,
-        .yajl_end_map = json_determine_content_shallower,
-        .yajl_end_array = json_determine_content_shallower,
+/*
+ * The checks of json_validate_layout() keep a stack with one frame for each
+ * open JSON map or array.
+ *
+ */
+typedef enum {
+    LAYOUT_NODE = 0, /* a container */
+    LAYOUT_SWALLOW,  /* an entry of “swallows” */
+    LAYOUT_OTHER,    /* rect, gaps or anything else that is not a container */
+} layout_value_t;
+
+typedef enum {
+    LAYOUT_PLACE_TOP = 0,  /* a top-level value of the file */
+    LAYOUT_PLACE_NODES,    /* a child in “nodes” (or any other list) */
+    LAYOUT_PLACE_FLOATING, /* an entry of “floating_nodes” */
+} layout_place_t;
+
+typedef struct layout_frame {
+    bool is_array;
+    /* For maps: what this map is. For arrays: what the maps inside are. */
+    layout_value_t value;
+    /* For containers: where they are. For arrays: where the maps inside are. */
+    layout_place_t place;
+    /* The last key of this map. */
+    char *key;
+    /* For containers: the number of enclosing containers. */
+    int depth;
+    /* For containers: the type, or -1 if the file does not give one. */
+    int type;
+    bool has_floating_nodes;
+    /* For swallow entries: whether there is at least one usable criterion. */
+    bool has_criterion;
+} layout_frame;
+
+typedef struct layout_check {
+    layout_frame *frames;
+    int num_frames;
+    int max_frames;
+    /* The number of open containers. */
+    int depth;
+    int top_workspaces;
+    int top_others;
+    char *error;
+} layout_check;
+
+static int layout_fail(layout_check *check, const char *error) {
+    if (check->error == NULL) {
+        check->error = sstrdup(error);
+    }
+    return 0;
+}
+
+static layout_frame *layout_top(layout_check *check) {
+    return (check->num_frames > 0 ? &(check->frames[check->num_frames - 1]) : NULL);
+}
+
+/*
+ * Returns the container which encloses the value of the topmost frame.
+ *
+ */
+static layout_frame *layout_parent_node(layout_check *check) {
+    for (int i = check->num_frames - 2; i >= 0; i--) {
+        if (!check->frames[i].is_array && check->frames[i].value == LAYOUT_NODE) {
+            return &(check->frames[i]);
+        }
+    }
+    return NULL;
+}
+
+static bool layout_key_is(const layout_frame *frame, const char *key) {
+    return (frame->key != NULL && strcasecmp(frame->key, key) == 0);
+}
+
+/*
+ * Returns true for the keys of a container which hold a list: its children,
+ * its floating children and its swallows entries.
+ *
+ */
+static bool layout_key_is_list(const layout_frame *frame) {
+    return (layout_key_is(frame, "nodes") ||
+            layout_key_is(frame, "floating_nodes") ||
+            layout_key_is(frame, "swallows"));
+}
+
+static int layout_fail_not_list(layout_check *check) {
+    return layout_fail(check, "\"nodes\", \"floating_nodes\" and \"swallows\" must be lists");
+}
+
+static bool layout_key_is_rect(const layout_frame *frame) {
+    return (layout_key_is(frame, "rect") ||
+            layout_key_is(frame, "actual_deco_rect") ||
+            layout_key_is(frame, "deco_rect") ||
+            layout_key_is(frame, "window_rect") ||
+            layout_key_is(frame, "geometry") ||
+            layout_key_is(frame, "gaps"));
+}
+
+/*
+ * Determines what a map or array which starts now is and where it is. This
+ * follows how tree_append_json() treats the same input.
+ *
+ */
+static void layout_classify(layout_check *check, layout_value_t *value, layout_place_t *place) {
+    const layout_frame *parent = layout_top(check);
+    *place = LAYOUT_PLACE_NODES;
+    if (parent == NULL) {
+        *value = LAYOUT_NODE;
+        *place = LAYOUT_PLACE_TOP;
+    } else if (parent->is_array) {
+        *value = parent->value;
+        *place = parent->place;
+    } else if (parent->value != LAYOUT_NODE) {
+        *value = parent->value;
+    } else if (layout_key_is(parent, "swallows")) {
+        *value = LAYOUT_SWALLOW;
+    } else if (layout_key_is_rect(parent)) {
+        *value = LAYOUT_OTHER;
+    } else {
+        *value = LAYOUT_NODE;
+        if (layout_key_is(parent, "floating_nodes")) {
+            *place = LAYOUT_PLACE_FLOATING;
+        }
+    }
+}
+
+static layout_frame *layout_push(layout_check *check, bool is_array) {
+    layout_value_t value;
+    layout_place_t place;
+    layout_classify(check, &value, &place);
+
+    if (check->num_frames == check->max_frames) {
+        check->max_frames = (check->max_frames == 0 ? 16 : 2 * check->max_frames);
+        check->frames = srealloc(check->frames, check->max_frames * sizeof(layout_frame));
+    }
+    layout_frame *frame = &(check->frames[check->num_frames++]);
+    *frame = (layout_frame){
+        .is_array = is_array,
+        .value = value,
+        .place = place,
+        .depth = check->depth,
+        .type = -1,
     };
-    yajl_handle hand = yajl_alloc(&callbacks, NULL, NULL);
+    return frame;
+}
+
+static void layout_pop(layout_check *check) {
+    FREE(check->frames[check->num_frames - 1].key);
+    check->num_frames--;
+}
+
+static int layout_check_start_map(void *ctx) {
+    layout_check *check = ctx;
+    /* tree_append_json() would take an object in place of one of these lists
+     * as a single entry, but it does not finish such an entry properly. */
+    const layout_frame *parent = layout_top(check);
+    if (parent != NULL && !parent->is_array && parent->value == LAYOUT_NODE &&
+        layout_key_is_list(parent)) {
+        return layout_fail_not_list(check);
+    }
+    const layout_frame *frame = layout_push(check, false);
+    if (frame->value == LAYOUT_NODE) {
+        check->depth++;
+        layout_frame *parent = layout_parent_node(check);
+        if (frame->place == LAYOUT_PLACE_FLOATING && parent != NULL) {
+            parent->has_floating_nodes = true;
+        }
+    }
+    return 1;
+}
+
+/*
+ * Checks a container once all of its keys and children are known.
+ *
+ */
+static int layout_check_node(layout_check *check, const layout_frame *node) {
+    const bool is_workspace = (node->type == CT_WORKSPACE);
+    if (is_workspace && node->depth > 0) {
+        return layout_fail(check, "workspace nodes are only allowed at the top level");
+    }
+    if (node->has_floating_nodes && !is_workspace) {
+        return layout_fail(check, "only workspace nodes can have floating_nodes");
+    }
+    if (node->type == CT_FLOATING_CON && node->place == LAYOUT_PLACE_NODES) {
+        return layout_fail(check, "floating_con nodes are only allowed at the top level or in the floating_nodes of a workspace");
+    }
+    if (node->depth == 0) {
+        if (is_workspace) {
+            check->top_workspaces++;
+        } else {
+            check->top_others++;
+        }
+        if (check->top_workspaces > 0 && check->top_others > 0) {
+            return layout_fail(check, "workspace nodes cannot be mixed with other nodes at the top level");
+        }
+    }
+    return 1;
+}
+
+static int layout_check_end_map(void *ctx) {
+    layout_check *check = ctx;
+    const layout_frame *frame = layout_top(check);
+    int result = 1;
+    if (frame->value == LAYOUT_NODE) {
+        check->depth--;
+        result = layout_check_node(check, frame);
+    } else if (frame->value == LAYOUT_SWALLOW && !frame->has_criterion) {
+        result = layout_fail(check, "a swallows entry has no usable criterion");
+    }
+    layout_pop(check);
+    return result;
+}
+
+static int layout_check_start_array(void *ctx) {
+    layout_push(ctx, true);
+    return 1;
+}
+
+static int layout_check_end_array(void *ctx) {
+    layout_pop(ctx);
+    return 1;
+}
+
+static int layout_check_key(void *ctx, const unsigned char *val, size_t len) {
+    layout_frame *frame = layout_top(ctx);
+    FREE(frame->key);
+    frame->key = sstrndup((const char *)val, len);
+    return 1;
+}
+
+/*
+ * Returns the map which a scalar value belongs to, or NULL if the value is an
+ * array element or a top-level value.
+ *
+ */
+static layout_frame *layout_scalar_map(layout_check *check) {
+    layout_frame *frame = layout_top(check);
+    return (frame == NULL || frame->is_array ? NULL : frame);
+}
+
+/*
+ * Checks a value which is not a string for the keys of a container which
+ * only accept strings or lists.
+ *
+ */
+static int layout_check_node_scalar(layout_check *check, const layout_frame *frame) {
+    if (frame->value != LAYOUT_NODE) {
+        return 1;
+    }
+    if (layout_key_is(frame, "type")) {
+        return layout_fail(check, "the type of a node must be \"con\", \"floating_con\" or \"workspace\"");
+    }
+    if (layout_key_is_list(frame)) {
+        return layout_fail_not_list(check);
+    }
+    return 1;
+}
+
+static int layout_check_type(layout_check *check, layout_frame *node, const unsigned char *val, size_t len) {
+    static const struct {
+        const char *name;
+        int type;
+    } types[] = {
+        {"con", CT_CON},
+        {"floating_con", CT_FLOATING_CON},
+        {"workspace", CT_WORKSPACE},
+    };
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+        if (strlen(types[i].name) == len &&
+            strncasecmp((const char *)val, types[i].name, len) == 0) {
+            node->type = types[i].type;
+            return 1;
+        }
+    }
+    return layout_check_node_scalar(check, node);
+}
+
+static int layout_check_criterion(layout_check *check, layout_frame *swallow, const unsigned char *val, size_t len) {
+    if (!layout_key_is(swallow, "class") &&
+        !layout_key_is(swallow, "instance") &&
+        !layout_key_is(swallow, "window_role") &&
+        !layout_key_is(swallow, "title") &&
+        !layout_key_is(swallow, "machine")) {
+        return 1;
+    }
+    char *pattern = sstrndup((const char *)val, len);
+    struct regex *regex = regex_new(pattern);
+    free(pattern);
+    if (regex == NULL) {
+        return layout_fail(check, "a swallows criterion is not a valid regular expression");
+    }
+    regex_free(regex);
+    swallow->has_criterion = true;
+    return 1;
+}
+
+static int layout_check_string(void *ctx, const unsigned char *val, size_t len) {
+    layout_check *check = ctx;
+    layout_frame *frame = layout_scalar_map(check);
+    if (frame == NULL) {
+        return 1;
+    }
+    if (frame->value == LAYOUT_SWALLOW) {
+        return layout_check_criterion(check, frame, val, len);
+    }
+    if (frame->value == LAYOUT_NODE && layout_key_is(frame, "type")) {
+        return layout_check_type(check, frame, val, len);
+    }
+    return layout_check_node_scalar(check, frame);
+}
+
+static int layout_check_integer(void *ctx, long long val) {
+    layout_check *check = ctx;
+    layout_frame *frame = layout_scalar_map(check);
+    if (frame == NULL) {
+        return 1;
+    }
+    if (frame->value == LAYOUT_SWALLOW &&
+        (layout_key_is(frame, "id") ||
+         layout_key_is(frame, "dock") ||
+         layout_key_is(frame, "insert_where"))) {
+        frame->has_criterion = true;
+    }
+    return layout_check_node_scalar(check, frame);
+}
+
+static int layout_check_boolean(void *ctx, int val) {
+    layout_check *check = ctx;
+    layout_frame *frame = layout_scalar_map(check);
+    if (frame == NULL) {
+        return 1;
+    }
+    if (frame->value == LAYOUT_SWALLOW && layout_key_is(frame, "restart_mode")) {
+        frame->has_criterion = true;
+    }
+    return layout_check_node_scalar(check, frame);
+}
+
+static int layout_check_other(layout_check *check) {
+    layout_frame *frame = layout_scalar_map(check);
+    return (frame == NULL ? 1 : layout_check_node_scalar(check, frame));
+}
+
+static int layout_check_double(void *ctx, double val) {
+    return layout_check_other(ctx);
+}
+
+static int layout_check_null(void *ctx) {
+    return layout_check_other(ctx);
+}
+
+/*
+ * Checks the structure of a layout file for append_layout before any part of
+ * it is attached to the tree, and determines whether it contains workspaces
+ * or regular containers. Returns JSON_CONTENT_UNKNOWN and sets *errormsg if
+ * the file must not be loaded:
+ * • a node has a type other than con, floating_con or workspace,
+ * • a workspace node is not a top-level value,
+ * • the top-level values mix workspaces with other nodes,
+ * • a node other than a workspace has floating_nodes,
+ * • a floating_con is neither a top-level value nor in floating_nodes,
+ * • nodes, floating_nodes or swallows hold something other than a list,
+ * • a swallows entry has no usable criterion or an invalid regular expression.
+ *
+ */
+json_content_t json_validate_layout(const char *buf, const size_t len, char **errormsg) {
+    static yajl_callbacks callbacks = {
+        .yajl_null = layout_check_null,
+        .yajl_boolean = layout_check_boolean,
+        .yajl_integer = layout_check_integer,
+        .yajl_double = layout_check_double,
+        .yajl_string = layout_check_string,
+        .yajl_start_map = layout_check_start_map,
+        .yajl_map_key = layout_check_key,
+        .yajl_end_map = layout_check_end_map,
+        .yajl_start_array = layout_check_start_array,
+        .yajl_end_array = layout_check_end_array,
+    };
+    layout_check check = {0};
+    yajl_handle hand = yajl_alloc(&callbacks, NULL, &check);
     /* Allowing comments allows for more user-friendly layout files. */
     yajl_config(hand, yajl_allow_comments, true);
     /* Allow multiple values, i.e. multiple nodes to attach */
     yajl_config(hand, yajl_allow_multiple_values, true);
     setlocale(LC_NUMERIC, "C");
     const yajl_status stat = yajl_parse(hand, (const unsigned char *)buf, len);
-    if (stat != yajl_status_ok && stat != yajl_status_client_canceled) {
+    if (stat != yajl_status_ok && check.error == NULL) {
         unsigned char *str = yajl_get_error(hand, 1, (const unsigned char *)buf, len);
-        ELOG("JSON parsing error: %s\n", str);
+        check.error = sstrdup((const char *)str);
         yajl_free_error(hand, str);
     }
-
+    if (check.error == NULL && check.num_frames > 0) {
+        layout_fail(&check, "the file ends inside of a node");
+    }
     setlocale(LC_NUMERIC, "");
-    yajl_complete_parse(hand);
     yajl_free(hand);
 
-    return content_result;
+    while (check.num_frames > 0) {
+        layout_pop(&check);
+    }
+    free(check.frames);
+
+    if (check.error != NULL) {
+        *errormsg = check.error;
+        return JSON_CONTENT_UNKNOWN;
+    }
+    return (check.top_workspaces > 0 ? JSON_CONTENT_WORKSPACE : JSON_CONTENT_CON);
 }
 
 void tree_append_json(Con *con, const char *buf, const size_t len, char **errormsg) {
@@ -686,6 +1098,7 @@ void tree_append_json(Con *con, const char *buf, const size_t len, char **errorm
     yajl_config(hand, yajl_dont_validate_strings, true);
     json_node = con;
     to_focus = NULL;
+    file_gaps.con = NULL;
     parsing_gaps = false;
     incomplete = 0;
     parsing_swallows = false;

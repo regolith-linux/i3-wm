@@ -1,0 +1,1 @@
+append_layout: refuse invalid layout files as a whole instead of loading parts, crashing or hanging

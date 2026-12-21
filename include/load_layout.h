@@ -27,11 +27,21 @@ typedef enum {
     JSON_CONTENT_WORKSPACE = 2,
 } json_content_t;
 
-/* Parses the given JSON file until it encounters the first “type” property to
- * determine whether the file contains workspaces or regular containers, which
- * is important to know when deciding where (and how) to append the contents.
- * */
-json_content_t json_determine_content(const char *buf, const size_t len);
+/**
+ * Checks the structure of a layout file for append_layout before any part of
+ * it is attached to the tree, and determines whether it contains workspaces
+ * or regular containers. Returns JSON_CONTENT_UNKNOWN and sets *errormsg if
+ * the file must not be loaded:
+ * • a node has a type other than con, floating_con or workspace,
+ * • a workspace node is not a top-level value,
+ * • the top-level values mix workspaces with other nodes,
+ * • a node other than a workspace has floating_nodes,
+ * • a floating_con is neither a top-level value nor in floating_nodes,
+ * • nodes, floating_nodes or swallows hold something other than a list,
+ * • a swallows entry has no usable criterion or an invalid regular expression.
+ *
+ */
+json_content_t json_validate_layout(const char *buf, const size_t len, char **errormsg);
 
 /**
  * Returns true if the provided JSON could be parsed by yajl.

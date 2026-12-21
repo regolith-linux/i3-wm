@@ -862,6 +862,12 @@ causing it to request being focused. To configure the behavior in such cases, re
 a reason to not focus the window in this case. This allows for better usability in
 combination with +workspace_layout+.
 
++no_focus+ also applies when the window fills a placeholder of a restored layout
+whose container is focused at that moment, e.g. because the mouse pointer
+entered it. Focus then moves away from the container, but not to another tab or
+stack entry next to it, so the new window stays visible. Placeholder windows count
+as windows for the first window exemption.
+
 *Syntax*:
 -------------------
 no_focus <criteria>

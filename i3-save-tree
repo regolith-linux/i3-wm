@@ -96,6 +96,7 @@ my %allowed_keys = map { ($_, 1) } qw(
     nodes
     floating_nodes
     name
+    gaps
     geometry
     window_properties
     marks
@@ -112,8 +113,17 @@ sub strip_containers {
     # default is _always_ 0, so skip noop entries.
     delete $tree->{fullscreen_mode} if $tree->{fullscreen_mode} == 0;
 
-    # names for non-leafs are auto-generated and useful only for i3 debugging
-    delete $tree->{name} unless leaf_node($tree);
+    # names for non-leafs are auto-generated and useful only for i3 debugging,
+    # but a restored workspace should get its name back.
+    delete $tree->{name} unless leaf_node($tree) || $tree->{type} eq 'workspace';
+
+    # Workspace gaps are offsets from the global gaps, like in get_tree.
+    # "outer" is just a copy of "top" there, so it is not saved.
+    if ($tree->{type} eq 'workspace') {
+        $tree->{gaps} = { map { ($_ => $tree->{gaps}->{$_} // 0) } qw(inner top right bottom left) };
+    } else {
+        delete $tree->{gaps};
+    }
 
     delete $tree->{geometry} if zero_rect($tree->{geometry});
 
@@ -281,7 +291,9 @@ name or the number of a workspace.
 
 =item B<--output=name>
 
-Specifies the output that should be dumped, e.g. LVDS-1.
+Specifies the output that should be dumped, e.g. LVDS-1. Each workspace on
+the output is dumped with its name and its gaps, so that append_layout
+restores both.
 
 =back
 

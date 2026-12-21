@@ -792,11 +792,15 @@ void cmd_append_layout(I3_CMD, const char *cpath) {
         goto out;
     }
 
-    json_content_t content = json_determine_content(buf, len);
+    /* Check the structure of the whole file before attaching any part of it:
+     * a file which is refused must not leave anything behind. */
+    char *errormsg = NULL;
+    const json_content_t content = json_validate_layout(buf, len, &errormsg);
     LOG("JSON content = %d\n", content);
     if (content == JSON_CONTENT_UNKNOWN) {
-        ELOG("Could not determine the contents of \"%s\", not loading.\n", path);
-        yerror("Could not determine the contents of \"%s\".", path);
+        ELOG("Layout file \"%s\" is invalid, not loading: %s\n", path, errormsg);
+        yerror("Invalid layout file \"%s\": %s", path, errormsg);
+        free(errormsg);
         goto out;
     }
 
@@ -812,15 +816,12 @@ void cmd_append_layout(I3_CMD, const char *cpath) {
             parent = parent->parent;
     }
     DLOG("Appending to parent=%p instead of focused=%p\n", parent, focused);
-    char *errormsg = NULL;
     tree_append_json(parent, buf, len, &errormsg);
     if (errormsg != NULL) {
-        yerror(errormsg);
+        /* json_validate_layout() checked all containers of the file, so this
+         * only happens for values outside of any container. */
+        yerror("%s", errormsg);
         free(errormsg);
-        /* Note that we continue executing since tree_append_json() has
-         * side-effects — user-provided layouts can be partly valid, partly
-         * invalid, leading to half of the placeholder containers being
-         * created. */
     } else {
         ysuccess(true);
     }
@@ -837,6 +838,8 @@ void cmd_append_layout(I3_CMD, const char *cpath) {
 
     if (content == JSON_CONTENT_WORKSPACE)
         ipc_send_workspace_event("restored", parent, NULL);
+
+    restore_manage_placeholder_windows();
 
     cmd_output->needs_tree_render = true;
 out:

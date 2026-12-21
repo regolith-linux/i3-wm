@@ -149,6 +149,21 @@ void manage_window(xcb_window_t window, xcb_get_window_attributes_cookie_t cooki
         goto out;
     }
 
+    /* A placeholder window only ever goes into the container it was opened
+     * for, never into another container whose criteria happen to match it.
+     * If that container is gone or already holds a window, the placeholder is
+     * not needed anymore. */
+    Con *placeholder_con = NULL;
+    if (restore_is_placeholder(window)) {
+        placeholder_con = restore_placeholder_container(window);
+        if (placeholder_con == NULL || placeholder_con->window != NULL) {
+            DLOG("Placeholder window 0x%08x is not needed anymore.\n", window);
+            xcb_discard_reply(conn, geomc.sequence);
+            restore_kill_placeholder(window);
+            goto out;
+        }
+    }
+
     /* Get the initial geometry (position, size, …) */
     if ((geom = xcb_get_geometry_reply(conn, geomc, 0)) == NULL) {
         DLOG("could not get geometry\n");
@@ -279,7 +294,10 @@ void manage_window(xcb_window_t window, xcb_get_window_attributes_cookie_t cooki
     /* See if any container swallows this new window */
     cwindow->swallowed = false;
     Match *match = NULL;
-    Con *nc = con_for_window(search_at, cwindow, &match);
+    Con *nc = placeholder_con;
+    if (nc == NULL) {
+        nc = con_for_window(search_at, cwindow, &match);
+    }
     const bool match_from_restart_mode = (match && match->restart_mode);
     if (nc == NULL) {
         Con *wm_desktop_ws = NULL;
@@ -651,6 +669,24 @@ void manage_window(xcb_window_t window, xcb_get_window_attributes_cookie_t cooki
         con_activate(nc);
     }
 
+    /* The container of a placeholder can already be focused, e.g. because the
+     * pointer entered it with focus_follows_mouse or because of a focus
+     * command. The window which fills it must not inherit that focus if
+     * no_focus applies to it (the first window on a workspace is still
+     * exempt, see above). */
+    if (cwindow->swallowed && nc == focused && ws != NULL &&
+        con_num_windows(ws) > 1 && assignment_for(cwindow, A_NO_FOCUS) != NULL) {
+        DLOG("no_focus was set for con = %p, moving the focus away from it.\n", nc);
+        /* Do not give the focus to another tab or stack entry of the same
+         * parent: that entry would be shown instead of the new window. */
+        Con *away = nc;
+        while (away->parent->type == CT_CON &&
+               (away->parent->layout == L_TABBED || away->parent->layout == L_STACKED)) {
+            away = away->parent;
+        }
+        con_activate(con_next_focused(away));
+    }
+
     tree_render();
 
     /* Destroy the old frame if we had to reframe the container. This needs to be done
@@ -688,6 +724,10 @@ Con *remanage_window(Con *con) {
     if (con->window->swallowed) {
         run_assignments(con->window);
         return con;
+    }
+    /* Placeholder windows belong to their own container only. */
+    if (restore_is_placeholder(con->window->id)) {
+        return NULL;
     }
     Match *match;
     Con *nc = con_for_window(croot, con->window, &match);
